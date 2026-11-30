@@ -189,7 +189,7 @@ def merge_files(files: list[Path], output_path: Path) -> None:
                 outfile.write("\\n---\\n\\n")
 
             outfile.write(f"# {filepath.name}\\n\\n")
-            outfile.write(f"*Путь: `{filepath}`*\\n\\n")
+            outfile.write(f"*Путь: \`{filepath}\`*\\n\\n")
 
             try:
                 with open(filepath, "r", encoding="utf-8") as infile:
@@ -317,7 +317,7 @@ function App() {
                 .../Нулевой/Библия/
               </div>
               <div className="font-mono text-xs bg-slate-900/50 px-2 py-1 rounded mt-1">
-                bibl-YYYYMMDD-HHMMSS.md
+                &lt;имя папки&gt;-YYYYMMDD-HHMMSS.md
               </div>
             </div>
           </div>
@@ -426,7 +426,7 @@ function App() {
         {/* Footer */}
         <div className="mt-8 text-center text-gray-500 text-sm">
           <p>Скрипт создаёт разделители между файлами и заголовки с путями</p>
-          <p className="mt-1">Итоговый файл: bibl-YYYYMMDD-HHMMSS.md</p>
+          <p className="mt-1">Для одной папки итоговый файл начинается с имени папки</p>
         </div>
       </div>
     </div>

@@ -11,7 +11,10 @@
   - /home/smirnov/Documents/AI/Нулевой/Novells
 
 Результат сохраняется в:
-  - <выходная_директория>/bibl-[YYYYMMDD-HHMMSS].md
+  - При одном папочном аргументе:
+    <эта папка>/<имя папки>-[YYYYMMDD-HHMMSS].md
+  - Иначе:
+    <выходная_директория>/bibl-[YYYYMMDD-HHMMSS].md
 
 Выходная директория определяется так:
   - Если передана ровно ОДНА папка-аргумент — результат кладётся в корень
@@ -33,7 +36,7 @@
   - Папки и файлы, начинающиеся с "_"
   - Файлы и папки, содержащие "draft" в названии (без учёта регистра)
   - Пути строго внутри выходной директории и выходные файлы bibl-*.md
-    из её корня (чтобы не подхватить результаты предыдущих запусков;
+    или <имя папки>-*.md из её корня (чтобы не подхватить результаты предыдущих запусков;
     при этом сама папка-аргумент, являющаяся выходной директорией,
     сканируется нормально)
 
@@ -101,7 +104,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         prog="merge_txt.py",
         description=(
             "Объединяет все .md файлы из подпапок указанных директорий "
-            "в единый файл bibl-[YYYYMMDD-HHMMSS].md."
+            "в единый Markdown-файл."
         ),
         epilog=(
             "Если папки не указаны, используются пути по умолчанию: "
@@ -317,14 +320,20 @@ def is_under_output_dir(path: Path, output_dir: Path | None = None) -> bool:
         return False
 
 
-def is_output_file(path: Path, output_dir: Path | None = None) -> bool:
-    """Проверяет, является ли файл результатом предыдущих запусков (bibl-*.md в корне выходной директории)."""
+def is_output_file(
+    path: Path,
+    output_dir: Path | None = None,
+    output_prefix: str = "bibl",
+) -> bool:
+    """Проверяет, является ли файл результатом предыдущего запуска в корне выходной директории."""
     out_dir = OUTPUT_DIR if output_dir is None else output_dir
     try:
         rel = path.resolve().relative_to(out_dir.resolve())
     except (ValueError, OSError):
         return False
-    return len(rel.parts) == 1 and rel.name.startswith("bibl-") and rel.suffix == ".md"
+    if len(rel.parts) != 1 or rel.suffix != ".md":
+        return False
+    return rel.name.startswith("bibl-") or rel.name.startswith(f"{output_prefix}-")
 
 
 def main():
@@ -335,8 +344,11 @@ def main():
     args_provided = bool(build_arg_parser().parse_args(sys.argv[1:]).paths)
     if args_provided and len(search_paths) == 1:
         output_dir = search_paths[0]
+        resolved_output_dir = output_dir.resolve()
+        output_prefix = resolved_output_dir.name or "bibl"
     else:
         output_dir = OUTPUT_DIR
+        output_prefix = "bibl"
 
     # Выходная директория может находиться внутри одной из папок поиска —
     # исключаем такие пути, чтобы не подхватить собственные bibl-*.md файлы
@@ -355,7 +367,11 @@ def main():
 
     for search_path in search_paths:
         print(f"\n📂 Сканирование: {search_path}")
-        files = [f for f in find_md_files(search_path) if not is_output_file(f, output_dir)]
+        files = [
+            f
+            for f in find_md_files(search_path)
+            if not is_output_file(f, output_dir, output_prefix)
+        ]
         print(f"   Найдено файлов: {len(files)}")
         for f in files:
             print(f"   📄 {f.relative_to(search_path)}")
@@ -396,7 +412,7 @@ def main():
 
     # Формируем имя выходного файла с датой и временем
     datetime_str = datetime.now().strftime("%Y%m%d-%H%M%S")
-    output_filename = f"bibl-{datetime_str}.md"
+    output_filename = f"{output_prefix}-{datetime_str}.md"
     output_path = output_dir / output_filename
 
     print(f"\n📝 Объединение файлов...")
