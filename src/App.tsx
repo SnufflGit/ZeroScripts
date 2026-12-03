@@ -5,13 +5,9 @@ const pythonCode = `#!/usr/bin/env python3
 Скрипт для объединения всех .md файлов из подпапок в единый файл.
 Ищет файлы в:
   - /home/smirnov/Documents/AI/Нулевой/Референсы
-  - /home/smirnov/Documents/AI/Нулевой/Novells
+  - /home/smirnov/Documents/AI/Нулевой/Novels
 И сохраняет результат в:
   - /home/smirnov/Documents/AI/Нулевой/Библия/bibl-[datetime].md
-
-Исключает из выборки:
-  - Папки и файлы, начинающиеся с "_"
-  - Файлы и папки, содержащие "draft" в названии (без учёта регистра)
 
 Если в папке есть файлы filename.md и filename_(datetime).md,
 то приоритет отдаётся файлу с datetime в имени (выбирается самый свежий).
@@ -33,10 +29,24 @@ from collections import defaultdict
 
 
 # Пути для поиска файлов
-SEARCH_PATHS = [
-    Path("/home/smirnov/Documents/AI/Нулевой/Референсы"),
-    Path("/home/smirnov/Documents/AI/Нулевой/Novells"),
-]
+env_paths = os.environ.get("MERGE_SEARCH_PATHS", "").strip()
+if env_paths:
+    SEARCH_PATHS = [
+        Path(item.strip()).expanduser().resolve()
+        for item in env_paths.split(os.pathsep)
+        if item.strip()
+    ]
+else:
+    defaults = [
+        Path("/home/smirnov/Documents/AI/Нулевой/Референсы"),
+        Path("/home/smirnov/Documents/AI/Нулевой/Novels"),
+    ]
+    existing_defaults = [path for path in defaults if path.exists()]
+    SEARCH_PATHS = (
+        existing_defaults
+        if existing_defaults
+        else [Path.cwd()]
+    )
 
 # Путь для сохранения результата
 OUTPUT_DIR = Path("/home/smirnov/Documents/AI/Нулевой/Библия")
@@ -66,18 +76,11 @@ DATETIME_PATTERNS = [
 
 
 def should_exclude(path: Path) -> bool:
-    """
-    Проверяет, должен ли файл/папка быть исключён из выборки.
-    Исключаются:
-      - Любые компоненты пути, начинающиеся с "_"
-      - Любые компоненты пути, содержащие "draft" (без учёта регистра)
-    """
-    for part in path.parts:
-        if part.startswith("_"):
-            return True
-        if "draft" in part.lower():
-            return True
-    return False
+    """Исключает пути с компонентами, начинающимися на "_" или содержащими "draft"."""
+    return any(
+        part.startswith("_") or "draft" in part.lower()
+        for part in path.parts
+    )
 
 
 def parse_datetime_from_filename(filename: str) -> tuple[str, datetime | None]:
@@ -104,27 +107,37 @@ def parse_datetime_from_filename(filename: str) -> tuple[str, datetime | None]:
 
 
 def find_md_files(base_path: Path) -> list[Path]:
-    """Рекурсивно находит все .md файлы в подпапках указанной директории."""
+    """Рекурсивно находит Markdown-файлы в подпапках указанной директории."""
     if not base_path.exists():
         print(f"⚠️  Директория не найдена: {base_path}")
         return []
 
-    all_md_files = list(base_path.rglob("*.md"))
+    search_suffixes = {".md", ".markdown"}
+    if base_path.is_file():
+        all_md_files = [base_path] if base_path.suffix.lower() in search_suffixes else []
+    else:
+        all_md_files = [
+            filepath
+            for filepath in base_path.rglob("*")
+            if filepath.is_file() and filepath.suffix.lower() in search_suffixes
+        ]
     
-    # Фильтрация: исключаем файлы из папок с "_" или "draft"
     filtered_files = []
     excluded_count = 0
     for filepath in all_md_files:
-        # Проверяем относительный путь от базовой директории
-        rel_path = filepath.relative_to(base_path)
+        rel_path = (
+            Path(filepath.name)
+            if base_path.is_file()
+            else filepath.relative_to(base_path)
+        )
         if should_exclude(rel_path):
             excluded_count += 1
         else:
             filtered_files.append(filepath)
-    
-    if excluded_count > 0:
+
+    if excluded_count:
         print(f"   🚫 Исключено файлов (папки с '_' или 'draft'): {excluded_count}")
-    
+
     filtered_files.sort()
     return filtered_files
 
@@ -306,7 +319,7 @@ function App() {
                 .../Нулевой/Референсы/
               </div>
               <div className="font-mono text-xs bg-slate-900/50 px-2 py-1 rounded">
-                .../Нулевой/Novells/
+                .../Нулевой/Novels/
               </div>
             </div>
           </div>
@@ -333,28 +346,12 @@ function App() {
           </div>
         </div>
 
-        {/* Exclusion rules */}
-        <div className="bg-red-900/20 border border-red-700/50 rounded-xl p-4 mb-6">
-          <h2 className="text-lg font-semibold text-red-400 mb-2">🚫 Исключения</h2>
-          <p className="text-gray-300 text-sm mb-3">
-            Из выборки исключаются файлы и папки:
-          </p>
-          <div className="bg-slate-900/70 rounded-lg p-3 font-mono text-xs space-y-1.5 mb-3">
-            <div className="text-red-400">
-              📁 <span className="text-gray-300">_hidden/</span> — папка начинается с "_"
-            </div>
-            <div className="text-red-400">
-              📄 <span className="text-gray-300">_notes.md</span> — файл начинается с "_"
-            </div>
-            <div className="text-red-400">
-              📁 <span className="text-gray-300">drafts/</span> — папка содержит "draft"
-            </div>
-            <div className="text-red-400">
-              📄 <span className="text-gray-300">chapter-draft.md</span> — файл содержит "draft"
-            </div>
-          </div>
-          <p className="text-gray-400 text-xs">
-            Проверка регистра не учитывается для "draft" (Draft, DRAFT, draft — все исключаются)
+        {/* Search behavior */}
+        <div className="bg-blue-900/20 border border-blue-700/50 rounded-xl p-4 mb-6">
+          <h2 className="text-lg font-semibold text-blue-400 mb-2">🔎 Поиск файлов</h2>
+          <p className="text-gray-300 text-sm">
+            Рекурсивно ищутся файлы .md и .markdown. Исключаются файлы и папки,
+            начинающиеся с "_" или содержащие "draft", а также результаты предыдущих запусков.
           </p>
         </div>
 

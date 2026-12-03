@@ -8,7 +8,7 @@
 (без ключей). Флаг --help (-h) печатает справку и выходит.
 Если аргументы не переданы, используются пути по умолчанию:
   - /home/smirnov/Documents/AI/Нулевой/Референсы
-  - /home/smirnov/Documents/AI/Нулевой/Novells
+  - /home/smirnov/Documents/AI/Нулевой/Novels
 
 Результат сохраняется в:
   - При одном папочном аргументе:
@@ -69,6 +69,8 @@ from collections import defaultdict
 # cp1251 (Windows-1251) — совместимость с файлами в старой кириллической кодировке.
 INPUT_ENCODINGS = ["utf-8-sig", "cp1251"]
 
+SEARCH_SUFFIXES = {".md", ".markdown"}
+
 
 def read_text_file(filepath: Path) -> tuple[str, str]:
     """
@@ -94,7 +96,7 @@ def read_text_file(filepath: Path) -> tuple[str, str]:
 #   python merge_txt.py /path/to/folder1 /path/to/folder2 ...
 DEFAULT_SEARCH_PATHS = [
     Path("/home/smirnov/Documents/AI/Нулевой/Референсы"),
-    Path("/home/smirnov/Documents/AI/Нулевой/Novells"),
+    Path("/home/smirnov/Documents/AI/Нулевой/Novels"),
 ]
 
 
@@ -119,7 +121,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "paths",
         nargs="*",
         metavar="ПАПКА",
-        help="пути к папкам с исходными .md файлами (без ключей, можно несколько)",
+        help="пути к папкам или Markdown-файлам (без ключей, можно несколько)",
     )
     return parser
 
@@ -133,7 +135,35 @@ def get_search_paths(argv: list[str] | None = None) -> list[Path]:
     raw_paths = build_arg_parser().parse_args(argv).paths
     args = [a.strip() for a in raw_paths if a.strip()]
     if args:
-        return [Path(a) for a in args]
+        raw_paths = args
+    else:
+        env_paths = os.environ.get("MERGE_SEARCH_PATHS", "").strip()
+        if env_paths:
+            raw_paths = [
+                item.strip()
+                for item in env_paths.split(os.pathsep)
+                if item.strip()
+            ]
+        else:
+            existing_defaults = [path for path in DEFAULT_SEARCH_PATHS if path.exists()]
+            raw_paths = (
+                [str(path) for path in existing_defaults]
+                if existing_defaults
+                else [str(Path.cwd())]
+            )
+
+    paths = []
+    seen = set()
+    for raw_path in raw_paths:
+        path = Path(raw_path).expanduser()
+        if not path.is_absolute():
+            path = Path.cwd() / path
+        path = path.resolve()
+        if path not in seen:
+            seen.add(path)
+            paths.append(path)
+    if paths:
+        return paths
     return DEFAULT_SEARCH_PATHS
 
 
@@ -166,18 +196,11 @@ DATETIME_PATTERNS = [
 
 
 def should_exclude(path: Path) -> bool:
-    """
-    Проверяет, должен ли файл/папка быть исключён из выборки.
-    Исключаются:
-      - Любые компоненты пути, начинающиеся с "_"
-      - Любые компоненты пути, содержащие "draft" (без учёта регистра)
-    """
-    for part in path.parts:
-        if part.startswith("_"):
-            return True
-        if "draft" in part.lower():
-            return True
-    return False
+    """Исключает пути с компонентами, начинающимися на "_" или содержащими "draft"."""
+    return any(
+        part.startswith("_") or "draft" in part.lower()
+        for part in path.parts
+    )
 
 
 def parse_datetime_from_filename(filename: str) -> tuple[str, datetime | None]:
@@ -204,27 +227,36 @@ def parse_datetime_from_filename(filename: str) -> tuple[str, datetime | None]:
 
 
 def find_md_files(base_path: Path) -> list[Path]:
-    """Рекурсивно находит все .md файлы в подпапках указанной директории."""
+    """Рекурсивно находит Markdown-файлы в подпапках указанной директории."""
     if not base_path.exists():
         print(f"⚠️  Директория не найдена: {base_path}")
         return []
 
-    all_md_files = list(base_path.rglob("*.md"))
+    if base_path.is_file():
+        all_files = [base_path] if base_path.suffix.lower() in SEARCH_SUFFIXES else []
+    else:
+        all_files = [
+            filepath
+            for filepath in base_path.rglob("*")
+            if filepath.is_file() and filepath.suffix.lower() in SEARCH_SUFFIXES
+        ]
     
-    # Фильтрация: исключаем файлы из папок с "_" или "draft"
     filtered_files = []
     excluded_count = 0
-    for filepath in all_md_files:
-        # Проверяем относительный путь от базовой директории
-        rel_path = filepath.relative_to(base_path)
+    for filepath in all_files:
+        rel_path = (
+            Path(filepath.name)
+            if base_path.is_file()
+            else filepath.relative_to(base_path)
+        )
         if should_exclude(rel_path):
             excluded_count += 1
         else:
             filtered_files.append(filepath)
-    
-    if excluded_count > 0:
+
+    if excluded_count:
         print(f"   🚫 Исключено файлов (папки с '_' или 'draft'): {excluded_count}")
-    
+
     filtered_files.sort()
     return filtered_files
 
@@ -331,54 +363,74 @@ def is_output_file(
         rel = path.resolve().relative_to(out_dir.resolve())
     except (ValueError, OSError):
         return False
-    if len(rel.parts) != 1 or rel.suffix != ".md":
+    if len(rel.parts) != 1 or rel.suffix.lower() not in SEARCH_SUFFIXES:
         return False
     return rel.name.startswith("bibl-") or rel.name.startswith(f"{output_prefix}-")
 
 
 def main():
     search_paths = get_search_paths()
+    single_file_input = len(search_paths) == 1 and search_paths[0].is_file()
 
-    # Если передана ровно одна папка-аргумент — результат кладётся в её корень.
-    # Иначе используется OUTPUT_DIR (MERGE_OUTPUT_DIR или путь по умолчанию).
+    # При одном источнике результат кладётся рядом с ним (или в корень папки).
     args_provided = bool(build_arg_parser().parse_args(sys.argv[1:]).paths)
     if args_provided and len(search_paths) == 1:
-        output_dir = search_paths[0]
+        output_dir = search_paths[0].parent if single_file_input else search_paths[0]
         resolved_output_dir = output_dir.resolve()
         output_prefix = resolved_output_dir.name or "bibl"
     else:
-        output_dir = OUTPUT_DIR
+        output_dir = (
+            OUTPUT_DIR
+            if os.environ.get("MERGE_OUTPUT_DIR", "").strip()
+            else (
+                OUTPUT_DIR
+                if OUTPUT_DIR.parent.exists() or OUTPUT_DIR == Path.cwd() / "Библия"
+                else Path.cwd() / "Библия"
+            )
+        )
         output_prefix = "bibl"
 
     # Выходная директория может находиться внутри одной из папок поиска —
     # исключаем такие пути, чтобы не подхватить собственные bibl-*.md файлы
     filtered_paths = []
     for p in search_paths:
-        if is_under_output_dir(p, output_dir):
+        is_explicit_file = single_file_input and p == search_paths[0]
+        if is_under_output_dir(p, output_dir) and not is_explicit_file:
             print(f"⏭️  Пропуск пути (внутри выходной директории): {p}")
         else:
             filtered_paths.append(p)
     search_paths = filtered_paths
 
-    print("🔍 Поиск .md файлов...")
+    print("🔍 Поиск Markdown-файлов (.md, .markdown)...")
     print("=" * 50)
 
     all_files = []
 
     for search_path in search_paths:
         print(f"\n📂 Сканирование: {search_path}")
-        files = [
-            f
-            for f in find_md_files(search_path)
-            if not is_output_file(f, output_dir, output_prefix)
-        ]
+        files = []
+        for filepath in find_md_files(search_path):
+            output_dir_is_search_root = (
+                not search_path.is_file()
+                and search_path.resolve() == output_dir.resolve()
+            )
+            is_nested_output_file = (
+                is_under_output_dir(filepath, output_dir)
+                and not output_dir_is_search_root
+                and not (single_file_input and filepath == search_path)
+            )
+            if not is_nested_output_file and not is_output_file(
+                filepath, output_dir, output_prefix
+            ):
+                files.append(filepath)
         print(f"   Найдено файлов: {len(files)}")
         for f in files:
-            print(f"   📄 {f.relative_to(search_path)}")
+            relative_path = f.name if search_path.is_file() else f.relative_to(search_path)
+            print(f"   📄 {relative_path}")
         all_files.extend(files)
 
     print(f"\n{'=' * 50}")
-    print(f"📊 Всего найдено .md файлов: {len(all_files)}")
+    print(f"📊 Всего найдено Markdown-файлов: {len(all_files)}")
 
     if not all_files:
         print("❌ Файлы не найдены. Нечего объединять.")
